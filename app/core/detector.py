@@ -24,6 +24,7 @@ class SensitiveDataDetector:
         self.mask_labels: dict[str, str] = {}
         self.header_keywords: dict[str, list[str]] = {}
         self.custom_rules: list[dict] = []
+        self.literal_sources: list[dict] = []
         self._counters: dict[str, int] = defaultdict(int)
         self._assigned: dict[tuple[str, str], str] = {}
         self.context_patterns: list[tuple[str, re.Pattern[str]]] = [
@@ -52,9 +53,15 @@ class SensitiveDataDetector:
         self.mask_labels = dict(self.rules["mask_labels"])
         self.header_keywords = self.rules["header_keywords"]
         self.custom_rules = self.rules.get("custom_rules", [])
+        self.literal_sources = self.rules.get("literal_sources", [])
         for rule in self.custom_rules:
             name = str(rule.get("name", "")).strip()
             label = str(rule.get("mask_label", "")).strip()
+            if name and label:
+                self.mask_labels[name] = label
+        for source in self.literal_sources:
+            name = str(source.get("name", "")).strip()
+            label = str(source.get("mask_label", "")).strip()
             if name and label:
                 self.mask_labels[name] = label
 
@@ -76,8 +83,31 @@ class SensitiveDataDetector:
         normalized = str(text)
         found: list[SensitiveItem] = []
         seen: set[tuple[str, str]] = set()
+        literal_values: set[str] = set()
+
+        for sensitive_type, original, risk_level, method in self._extract_literal_source_entities(normalized):
+            key = (sensitive_type, original)
+            if key in seen:
+                continue
+            seen.add(key)
+            literal_values.add(original)
+            found.append(
+                SensitiveItem(
+                    enabled=True,
+                    original_value=original,
+                    masked_value=self._masked_value(sensitive_type, original),
+                    sensitive_type=sensitive_type,
+                    risk_level=risk_level,
+                    file_type=file_type,
+                    location=location,
+                    field_name=field_name,
+                    method=method,
+                )
+            )
 
         for sensitive_type, original in self._extract_contextual_entities(normalized, field_name):
+            if original in literal_values:
+                continue
             key = (sensitive_type, original)
             if key in seen:
                 continue
@@ -99,6 +129,8 @@ class SensitiveDataDetector:
         for sensitive_type, pattern in REGEX_RULES.items():
             for match in pattern.finditer(normalized):
                 original = match.group(0).strip()
+                if original in literal_values:
+                    continue
                 if self._should_skip_match(sensitive_type, original, field_name):
                     continue
                 if sensitive_type in {"客户名称", "供应商名称"} and any(item.original_value == original for item in found):
@@ -134,6 +166,8 @@ class SensitiveDataDetector:
                 continue
             for match in pattern.finditer(normalized):
                 original = match.group(0).strip()
+                if original in literal_values:
+                    continue
                 if self._should_skip_custom_match(original):
                     continue
                 key = (name, original)
@@ -158,6 +192,8 @@ class SensitiveDataDetector:
         if header_match:
             value = normalized.strip()
             if value and not any(item.original_value == value for item in found):
+                if value in literal_values:
+                    return found
                 if looks_like_low_information_text(value):
                     return found
                 if header_match == "联系人" and not probable_name(value):
@@ -180,6 +216,24 @@ class SensitiveDataDetector:
                     )
                 )
 
+        return found
+
+    def _extract_literal_source_entities(self, text: str) -> list[tuple[str, str, str, str]]:
+        found: list[tuple[str, str, str, str]] = []
+        for source in self.literal_sources:
+            if not source.get("enabled", True):
+                continue
+            name = str(source.get("name", "")).strip() or "外部词表"
+            risk_level = str(source.get("risk_level", "中")).strip() or "中"
+            source_name = str(source.get("source_name", "")).strip()
+            terms = source.get("terms", [])
+            for raw_term in terms:
+                term = str(raw_term).strip()
+                if self._should_skip_literal_term(term):
+                    continue
+                if term in text:
+                    method = f"外部词表:{source_name}" if source_name else "外部词表"
+                    found.append((name, term, risk_level, method))
         return found
 
     def detect_table_row(
@@ -241,6 +295,16 @@ class SensitiveDataDetector:
         if not stripped:
             return True
         if looks_like_low_information_text(stripped):
+            return True
+        return False
+
+    def _should_skip_literal_term(self, value: str) -> bool:
+        stripped = value.strip()
+        if not stripped or len(stripped) < 2:
+            return True
+        if looks_like_low_information_text(stripped):
+            return True
+        if re.fullmatch(r"[\d.\-_/]+", stripped):
             return True
         return False
 

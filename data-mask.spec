@@ -10,9 +10,9 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['tkinter', 'unittest', 'test', 'pydoc', 'pdb', 'PyQt5', 'PyQt6', 'PySide2', 'matplotlib', 'numpy', 'pandas', 'scipy', 'torch', 'IPython'],
     noarchive=False,
-    optimize=0,
+    optimize=2,
 )
 pyz = PYZ(a.pure)
 
@@ -21,7 +21,7 @@ exe = EXE(
     a.scripts,
     a.binaries,
     a.datas,
-    [],
+    [('O', None, 'OPTION'), ('O', None, 'OPTION')],
     name='data-mask',
     debug=False,
     bootloader_ignore_signals=False,

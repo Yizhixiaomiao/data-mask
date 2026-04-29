@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -14,15 +18,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core.literal_source_extractor import LiteralSourceExtractor
 from app.ui.widgets import CardFrame
 
 
 class RulesPage(QWidget):
     CUSTOM_HEADERS = ["启用", "规则名称", "正则表达式", "风险等级", "脱敏标签"]
+    SOURCE_HEADERS = ["启用", "识别类型", "来源文件", "词条数量", "风险等级", "脱敏标签"]
 
     def __init__(self, detector) -> None:
         super().__init__()
         self.detector = detector
+        self.extractor = LiteralSourceExtractor()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 28, 28, 28)
@@ -30,7 +37,7 @@ class RulesPage(QWidget):
 
         title = QLabel("规则说明")
         title.setObjectName("pageTitle")
-        subtitle = QLabel("默认规则用于常见业务场景。你可以在下面新增或修改自定义正则规则。")
+        subtitle = QLabel("默认规则用于常见业务场景。你可以手写正则规则，也可以直接导入 Excel、Word 等本地词表文件。")
         subtitle.setObjectName("mutedText")
         subtitle.setWordWrap(True)
 
@@ -40,7 +47,7 @@ class RulesPage(QWidget):
         summary_card.layout().addWidget(self.content)
 
         custom_card = CardFrame()
-        custom_card.layout().addWidget(QLabel("自定义规则"))
+        custom_card.layout().addWidget(QLabel("自定义正则规则"))
 
         action_row = QHBoxLayout()
         add_btn = QPushButton("新增规则")
@@ -68,7 +75,7 @@ class RulesPage(QWidget):
         self.custom_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.custom_table.setAlternatingRowColors(True)
 
-        tip = QLabel("建议自定义规则尽量写成有边界的正则，避免把标题序号、章节号、普通数字误识别为敏感项。")
+        tip = QLabel("建议自定义正则尽量写成有边界的模式，避免把标题序号、章节号、普通数字误识别为敏感项。")
         tip.setObjectName("mutedText")
         tip.setWordWrap(True)
 
@@ -76,10 +83,40 @@ class RulesPage(QWidget):
         custom_card.layout().addWidget(self.custom_table)
         custom_card.layout().addWidget(tip)
 
+        source_card = CardFrame()
+        source_card.layout().addWidget(QLabel("外部词表脱敏"))
+
+        source_action_row = QHBoxLayout()
+        import_btn = QPushButton("导入词表文件")
+        import_btn.setObjectName("primaryButton")
+        import_btn.clicked.connect(self.import_literal_source)
+        delete_source_btn = QPushButton("删除选中词表")
+        delete_source_btn.setObjectName("ghostButton")
+        delete_source_btn.clicked.connect(self.delete_selected_sources)
+        source_action_row.addWidget(import_btn)
+        source_action_row.addWidget(delete_source_btn)
+        source_action_row.addStretch(1)
+
+        self.source_table = QTableWidget(0, len(self.SOURCE_HEADERS))
+        self.source_table.setHorizontalHeaderLabels(self.SOURCE_HEADERS)
+        self.source_table.horizontalHeader().setStretchLastSection(True)
+        self.source_table.verticalHeader().setVisible(False)
+        self.source_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.source_table.setAlternatingRowColors(True)
+
+        source_tip = QLabel("将 Excel、Word、CSV、TXT、PDF、PPTX 中的文本导入为本地词表后，只要扫描文件中出现这些词条，就会直接按设定类型脱敏。")
+        source_tip.setObjectName("mutedText")
+        source_tip.setWordWrap(True)
+
+        source_card.layout().addLayout(source_action_row)
+        source_card.layout().addWidget(self.source_table)
+        source_card.layout().addWidget(source_tip)
+
         layout.addWidget(title)
         layout.addWidget(subtitle)
         layout.addWidget(summary_card)
         layout.addWidget(custom_card, 1)
+        layout.addWidget(source_card, 1)
 
         self.reload_page()
 
@@ -87,6 +124,7 @@ class RulesPage(QWidget):
         self.detector.reload_rules()
         self.content.setPlainText(self._build_text())
         self._load_custom_table()
+        self._load_source_table()
 
     def add_rule(self) -> None:
         row = self.custom_table.rowCount()
@@ -96,7 +134,7 @@ class RulesPage(QWidget):
         enabled.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.custom_table.setCellWidget(row, 0, enabled)
         self.custom_table.setItem(row, 1, QTableWidgetItem("自定义类型"))
-        self.custom_table.setItem(row, 2, QTableWidgetItem(r""))
+        self.custom_table.setItem(row, 2, QTableWidgetItem(""))
         self.custom_table.setItem(row, 3, QTableWidgetItem("中"))
         self.custom_table.setItem(row, 4, QTableWidgetItem("自定义"))
 
@@ -105,8 +143,57 @@ class RulesPage(QWidget):
         for row in selected:
             self.custom_table.removeRow(row)
 
+    def delete_selected_sources(self) -> None:
+        selected = sorted({index.row() for index in self.source_table.selectedIndexes()}, reverse=True)
+        for row in selected:
+            self.source_table.removeRow(row)
+
+    def import_literal_source(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "导入词表文件",
+            "",
+            "Supported Files (*.xlsx *.xls *.csv *.docx *.txt *.pdf *.pptx)",
+        )
+        if not path:
+            return
+
+        default_name = Path(path).stem or "外部词表"
+        rule_name, ok = QInputDialog.getText(self, "识别类型", "请输入这份词表对应的识别类型：", text=default_name)
+        if not ok or not rule_name.strip():
+            return
+        label, ok = QInputDialog.getText(self, "脱敏标签", "请输入脱敏标签：", text=rule_name.strip())
+        if not ok or not label.strip():
+            return
+        risk_level, ok = QInputDialog.getItem(self, "风险等级", "请选择风险等级：", ["中", "高", "低"], 0, False)
+        if not ok:
+            return
+
+        try:
+            terms = self.extractor.extract_terms(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "导入失败", str(exc))
+            return
+
+        if not terms:
+            QMessageBox.warning(self, "提示", "未从该文件中提取到可用词条。")
+            return
+
+        row = self.source_table.rowCount()
+        self.source_table.insertRow(row)
+        enabled = QCheckBox()
+        enabled.setChecked(True)
+        enabled.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        enabled.setProperty("terms", terms)
+        self.source_table.setCellWidget(row, 0, enabled)
+        self.source_table.setItem(row, 1, QTableWidgetItem(rule_name.strip()))
+        self.source_table.setItem(row, 2, QTableWidgetItem(path))
+        self.source_table.setItem(row, 3, QTableWidgetItem(str(len(terms))))
+        self.source_table.setItem(row, 4, QTableWidgetItem(risk_level))
+        self.source_table.setItem(row, 5, QTableWidgetItem(label.strip()))
+
     def save_rules(self) -> None:
-        payload: list[dict] = []
+        custom_rules: list[dict] = []
         for row in range(self.custom_table.rowCount()):
             enabled_widget = self.custom_table.cellWidget(row, 0)
             name_item = self.custom_table.item(row, 1)
@@ -127,7 +214,7 @@ class RulesPage(QWidget):
             if risk_level not in {"高", "中", "低"}:
                 QMessageBox.warning(self, "提示", "风险等级只支持：高、中、低。")
                 return
-            payload.append(
+            custom_rules.append(
                 {
                     "enabled": enabled_widget.isChecked() if isinstance(enabled_widget, QCheckBox) else True,
                     "name": name,
@@ -137,10 +224,14 @@ class RulesPage(QWidget):
                 }
             )
 
-        self.detector.rules_manager.save_custom_rules(payload)
+        literal_sources = self._collect_literal_sources()
+        if literal_sources is None:
+            return
+
+        self.detector.rules_manager.save_custom_rules(custom_rules, literal_sources)
         self.detector.reload_rules()
         self.content.setPlainText(self._build_text())
-        QMessageBox.information(self, "完成", "自定义规则已保存，后续扫描将按新规则生效。")
+        QMessageBox.information(self, "完成", "本地规则和外部词表已保存，后续扫描将按新规则生效。")
 
     def _load_custom_table(self) -> None:
         self.custom_table.setRowCount(0)
@@ -156,9 +247,60 @@ class RulesPage(QWidget):
             self.custom_table.setItem(row, 3, QTableWidgetItem(str(rule.get("risk_level", "中"))))
             self.custom_table.setItem(row, 4, QTableWidgetItem(str(rule.get("mask_label", rule.get("name", "")))))
 
+    def _load_source_table(self) -> None:
+        self.source_table.setRowCount(0)
+        for source in self.detector.literal_sources:
+            row = self.source_table.rowCount()
+            self.source_table.insertRow(row)
+            enabled = QCheckBox()
+            enabled.setChecked(source.get("enabled", True))
+            enabled.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+            enabled.setProperty("terms", list(source.get("terms", [])))
+            self.source_table.setCellWidget(row, 0, enabled)
+            self.source_table.setItem(row, 1, QTableWidgetItem(str(source.get("name", "外部词表"))))
+            self.source_table.setItem(row, 2, QTableWidgetItem(str(source.get("source_path", source.get("source_name", "")))))
+            self.source_table.setItem(row, 3, QTableWidgetItem(str(len(source.get("terms", [])))))
+            self.source_table.setItem(row, 4, QTableWidgetItem(str(source.get("risk_level", "中"))))
+            self.source_table.setItem(row, 5, QTableWidgetItem(str(source.get("mask_label", source.get("name", "")))))
+
+    def _collect_literal_sources(self) -> list[dict] | None:
+        sources: list[dict] = []
+        for row in range(self.source_table.rowCount()):
+            enabled_widget = self.source_table.cellWidget(row, 0)
+            name_item = self.source_table.item(row, 1)
+            source_item = self.source_table.item(row, 2)
+            risk_item = self.source_table.item(row, 4)
+            label_item = self.source_table.item(row, 5)
+
+            name = name_item.text().strip() if name_item else ""
+            source_path = source_item.text().strip() if source_item else ""
+            risk_level = risk_item.text().strip() if risk_item else "中"
+            mask_label = label_item.text().strip() if label_item else name
+            terms = enabled_widget.property("terms") if isinstance(enabled_widget, QCheckBox) else []
+
+            if not name or not source_path or not terms:
+                continue
+            if risk_level not in {"高", "中", "低"}:
+                QMessageBox.warning(self, "提示", "词表风险等级只支持：高、中、低。")
+                return None
+            sources.append(
+                {
+                    "enabled": enabled_widget.isChecked() if isinstance(enabled_widget, QCheckBox) else True,
+                    "name": name,
+                    "source_name": Path(source_path).name,
+                    "source_path": source_path,
+                    "risk_level": risk_level,
+                    "mask_label": mask_label or name,
+                    "terms": list(terms),
+                }
+            )
+        return sources
+
     def _build_text(self) -> str:
         rules = self.detector.rules
         custom_rules = self.detector.custom_rules
+        literal_sources = self.detector.literal_sources
+        total_terms = sum(len(source.get("terms", [])) for source in literal_sources)
         lines = [
             "默认识别规则",
             "",
@@ -168,7 +310,7 @@ class RulesPage(QWidget):
             "默认脱敏规则：",
             *[f"- {k} -> [{v}001]" for k, v in rules["mask_labels"].items()],
             "",
-            "本次优化说明：",
+            "识别优化说明：",
             "- 金额规则已收紧，不再把普通序号和裸数字默认识别为金额。",
             "- 合同/订单/工单/设备编号规则要求更明确的前缀与足够长的数字段。",
             "- 章节号、标题序号、低信息量文本会被优先排除。",
@@ -177,9 +319,10 @@ class RulesPage(QWidget):
             "- 强支持：xlsx、csv、docx、pdf（文本型）、pptx",
             "- 兼容提示：xls、doc、ppt 建议另存为新版格式后处理",
             "",
-            "自定义规则说明：",
-            f"- 当前自定义规则数量：{len(custom_rules)}",
+            "本地规则说明：",
+            f"- 当前自定义正则数量：{len(custom_rules)}",
+            f"- 当前外部词表数量：{len(literal_sources)}，词条总数：{total_terms}",
             "- 保存位置：当前运行目录下的 config/custom_rules.json",
-            "- 自定义规则默认也会生成类似 [标签001] 的脱敏占位符",
+            "- 外部词表支持从 Excel、Word、CSV、TXT、PDF、PPTX 导入，只要扫描文件中出现词条就会直接脱敏。",
         ]
         return "\n".join(lines)

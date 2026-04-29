@@ -4,5 +4,4 @@ python-docx
 python-pptx
 PyMuPDF
 xlrd
-xlwt
 pyinstaller
