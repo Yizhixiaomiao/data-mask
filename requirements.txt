@@ -1,0 +1,8 @@
+PySide6
+openpyxl
+python-docx
+python-pptx
+PyMuPDF
+xlrd
+xlwt
+pyinstaller
